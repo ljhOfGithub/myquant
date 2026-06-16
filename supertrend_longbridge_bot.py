@@ -33,14 +33,20 @@ class SupertrendBar:
 
 @dataclass(frozen=True)
 class StrategyDecision:
+    symbol: str
+    strategy: str
     action: str
     reason: str
     latest_close: Decimal
-    trend: int
+    trend: int | None
     buy_signal: bool
     sell_signal: bool
     final_clear_signal: bool
     position_quantity: Decimal
+    order_type: str = "MO"
+    limit_price: Decimal | None = None
+    fractional_shares: bool = False
+    use_margin: bool = False
 
 
 def decimal_from(value: Any) -> Decimal:
@@ -192,6 +198,7 @@ def supertrend(
 def decide_trade(
     candles: Sequence[Candle],
     position_quantity: Decimal,
+    symbol: str = "",
     atr_period: int = 10,
     multiplier: Decimal = Decimal("3.0"),
     change_atr: bool = True,
@@ -214,6 +221,8 @@ def decide_trade(
         reason = "No actionable signal"
 
     return StrategyDecision(
+        symbol=symbol,
+        strategy="supertrend",
         action=action,
         reason=reason,
         latest_close=candles[-1].close,
@@ -223,6 +232,88 @@ def decide_trade(
         final_clear_signal=final_clear_signal,
         position_quantity=position_quantity,
     )
+
+
+def moving_average(values: Sequence[Decimal], period: int) -> list[Decimal | None]:
+    return sma(values, period)
+
+
+def decide_ma_cross_trade(
+    candles: Sequence[Candle],
+    position_quantity: Decimal,
+    symbol: str = "",
+    fast_period: int = 20,
+    slow_period: int = 50,
+) -> StrategyDecision:
+    if fast_period < 1 or slow_period < 1:
+        raise ValueError("fast_period and slow_period must be >= 1")
+    if fast_period >= slow_period:
+        raise ValueError("fast_period must be < slow_period")
+    if len(candles) < slow_period + 1:
+        raise ValueError(f"at least {slow_period + 1} candles are required")
+
+    closes = [candle.close for candle in candles]
+    fast = moving_average(closes, fast_period)
+    slow = moving_average(closes, slow_period)
+    prev_fast = fast[-2]
+    prev_slow = slow[-2]
+    latest_fast = fast[-1]
+    latest_slow = slow[-1]
+    if None in (prev_fast, prev_slow, latest_fast, latest_slow):
+        raise ValueError("not enough candles to calculate moving averages")
+
+    buy_signal = prev_fast <= prev_slow and latest_fast > latest_slow
+    sell_signal = prev_fast >= prev_slow and latest_fast < latest_slow
+    if buy_signal and position_quantity == 0:
+        action = "buy"
+        reason = f"MA Cross Buy {fast_period}/{slow_period}"
+    elif sell_signal and position_quantity > 0:
+        action = "sell"
+        reason = f"MA Cross Sell {fast_period}/{slow_period}"
+    else:
+        action = "hold"
+        reason = "No actionable signal"
+
+    return StrategyDecision(
+        symbol=symbol,
+        strategy="ma_cross",
+        action=action,
+        reason=reason,
+        latest_close=candles[-1].close,
+        trend=1 if latest_fast > latest_slow else -1,
+        buy_signal=buy_signal,
+        sell_signal=sell_signal,
+        final_clear_signal=False,
+        position_quantity=position_quantity,
+    )
+
+
+def decide_strategy_trade(
+    strategy_config: dict[str, Any],
+    candles: Sequence[Candle],
+    position_quantity: Decimal,
+    symbol: str,
+) -> StrategyDecision:
+    strategy_name = strategy_config.get("name", "supertrend")
+    if strategy_name == "supertrend":
+        return decide_trade(
+            candles,
+            position_quantity=position_quantity,
+            symbol=symbol,
+            atr_period=int(strategy_config.get("atr_period", 10)),
+            multiplier=decimal_from(strategy_config.get("multiplier", "3.0")),
+            change_atr=bool(strategy_config.get("change_atr", True)),
+            close_on_last_bar=bool(strategy_config.get("close_on_last_bar", False)),
+        )
+    if strategy_name == "ma_cross":
+        return decide_ma_cross_trade(
+            candles,
+            position_quantity=position_quantity,
+            symbol=symbol,
+            fast_period=int(strategy_config.get("fast_period", 20)),
+            slow_period=int(strategy_config.get("slow_period", 50)),
+        )
+    raise ValueError(f"不支持的策略：{strategy_name}")
 
 
 def quantity_floor(value: Decimal) -> Decimal:
@@ -369,9 +460,104 @@ def load_candles_from_json(path: str) -> list[Candle]:
     ]
 
 
+def load_watchlist(path: str) -> list[dict[str, Any]]:
+    with open(path, "r", encoding="utf-8") as file:
+        data = json.load(file)
+    targets = data.get("targets") if isinstance(data, dict) else data
+    if not isinstance(targets, list) or not targets:
+        raise ValueError("watchlist 必须是非空 targets 列表")
+    for index, target in enumerate(targets, 1):
+        if not isinstance(target, dict):
+            raise ValueError(f"watchlist 第 {index} 项必须是对象")
+        if not target.get("symbol"):
+            raise ValueError(f"watchlist 第 {index} 项缺少 symbol")
+    return targets
+
+
+def decision_with_order_options(decision: StrategyDecision, target: dict[str, Any]) -> StrategyDecision:
+    return StrategyDecision(
+        symbol=decision.symbol,
+        strategy=decision.strategy,
+        action=decision.action,
+        reason=decision.reason,
+        latest_close=decision.latest_close,
+        trend=decision.trend,
+        buy_signal=decision.buy_signal,
+        sell_signal=decision.sell_signal,
+        final_clear_signal=decision.final_clear_signal,
+        position_quantity=decision.position_quantity,
+        order_type=target.get("order_type", "MO"),
+        limit_price=decimal_from(target["limit_price"]) if target.get("limit_price") is not None else None,
+        fractional_shares=bool(target.get("fractional_shares", False)),
+        use_margin=bool(target.get("use_margin", False)),
+    )
+
+
+def run_target(
+    broker: LongbridgeBroker,
+    target: dict[str, Any],
+    default_bars: int,
+    live: bool,
+) -> StrategyDecision:
+    symbol = str(target["symbol"])
+    strategy_config = target.get("strategy", {"name": "supertrend"})
+    if not isinstance(strategy_config, dict):
+        raise ValueError(f"{symbol} 的 strategy 必须是对象")
+
+    bars = int(target.get("bars", default_bars))
+    candles = broker.fetch_daily_candles(symbol, bars)
+    position_qty = broker.position_quantity(symbol)
+    decision = decision_with_order_options(
+        decide_strategy_trade(strategy_config, candles, position_qty, symbol),
+        target,
+    )
+
+    print(json.dumps(asdict(decision), ensure_ascii=False, default=str, indent=2))
+    if decision.action == "hold":
+        return decision
+
+    order_price = decision.limit_price
+    if decision.order_type in {"LO", "ELO"} and order_price is None:
+        order_price = decision.latest_close
+
+    if decision.action == "buy":
+        quantity = broker.estimate_buy_quantity(
+            symbol,
+            decision.order_type,
+            order_price,
+            decision.fractional_shares,
+            decision.use_margin,
+        )
+    else:
+        quantity = decision.position_quantity
+
+    if quantity <= 0 or (not decision.fractional_shares and math.floor(float(quantity)) <= 0):
+        print(f"{symbol}: 可交易数量为 0，跳过下单。quantity={quantity}")
+        return decision
+
+    if not live:
+        print(
+            "DRY-RUN：未真实下单。加 --live 才会提交："
+            f"{decision.action} {symbol} qty={quantity} type={decision.order_type} price={order_price}"
+        )
+        return decision
+
+    response = broker.submit_order(
+        symbol,
+        "Buy" if decision.action == "buy" else "Sell",
+        decision.order_type,
+        quantity,
+        order_price,
+        decision.reason,
+    )
+    print(response)
+    return decision
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Longbridge Supertrend full-position bot")
     parser.add_argument("--symbol", help="长桥证券代码，例如 AAPL.US 或 700.HK")
+    parser.add_argument("--watchlist", help="多股票监控配置 JSON；提供后会忽略 --symbol 策略参数")
     parser.add_argument("--env-file", default=".env", help="读取长桥 API 环境变量的文件，默认 .env")
     parser.add_argument("--auth", choices=["auto", "oauth", "apikey"], default="auto", help="认证方式，默认 auto")
     parser.add_argument("--oauth-client-id", help="OAuth client_id；也可放在 env 文件的 LONGBRIDGE_CLIENT_ID")
@@ -415,6 +601,21 @@ def main() -> int:
         print(json.dumps({"account_balance_items": len(balances)}, ensure_ascii=False, indent=2))
         return 0
 
+    if args.watchlist:
+        broker = LongbridgeBroker(args.auth, args.oauth_client_id, args.oauth_callback_port)
+        decisions = []
+        for target in load_watchlist(args.watchlist):
+            print(f"===== {target['symbol']} =====")
+            decisions.append(run_target(broker, target, args.bars, args.live))
+        summary = {
+            "total": len(decisions),
+            "buy": sum(1 for item in decisions if item.action == "buy"),
+            "sell": sum(1 for item in decisions if item.action == "sell"),
+            "hold": sum(1 for item in decisions if item.action == "hold"),
+        }
+        print(json.dumps({"summary": summary}, ensure_ascii=False, indent=2))
+        return 0
+
     if not args.symbol:
         raise SystemExit("请提供 --symbol，例如：--symbol AAPL.US")
 
@@ -432,6 +633,7 @@ def main() -> int:
     decision = decide_trade(
         candles,
         position_quantity=position_qty,
+        symbol=args.symbol,
         atr_period=args.atr_period,
         multiplier=args.multiplier,
         change_atr=not args.use_sma_atr,

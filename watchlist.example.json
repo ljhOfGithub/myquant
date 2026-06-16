@@ -1,0 +1,30 @@
+{
+  "targets": [
+    {
+      "symbol": "AAPL.US",
+      "bars": 200,
+      "strategy": {
+        "name": "supertrend",
+        "atr_period": 10,
+        "multiplier": "3.0",
+        "change_atr": true,
+        "close_on_last_bar": false
+      },
+      "order_type": "MO",
+      "fractional_shares": false,
+      "use_margin": false
+    },
+    {
+      "symbol": "MSFT.US",
+      "bars": 120,
+      "strategy": {
+        "name": "ma_cross",
+        "fast_period": 20,
+        "slow_period": 50
+      },
+      "order_type": "LO",
+      "fractional_shares": false,
+      "use_margin": false
+    }
+  ]
+}
