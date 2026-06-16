@@ -1,0 +1,96 @@
+//@version=5
+strategy("DCA Fixed Investment Test Strategy",
+     overlay=true,
+     initial_capital=100000,
+     default_qty_type=strategy.fixed,
+     default_qty_value=1,
+     pyramiding=500,
+     commission_type=strategy.commission.percent,
+     commission_value=0.02)
+
+// Fixed-amount dollar-cost averaging test strategy.
+// Each signal buys: investment amount / close price.
+
+investmentAmount = input.float(1000.0, "每次定投金额", minval=1.0, step=100.0)
+frequency = input.string("每周", "定投频率", options=["每日", "每周", "每月"])
+startTime = input.time(1577836800000, "开始日期")
+endTime = input.time(4102444740000, "结束日期")
+
+useMaFilter = input.bool(false, "只在价格高于均线时定投")
+maLen = input.int(200, "过滤均线长度", minval=1, maxval=500)
+
+showTradeLabels = input.bool(true, "显示定投标签")
+showStatsTable = input.bool(true, "显示统计表")
+sellOnLastBar = input.bool(true, "回测最后卖出")
+
+inDateRange = time >= startTime and time <= endTime
+ma = ta.sma(close, maLen)
+maFilterPass = not useMaFilter or close > ma
+
+isNewDay = ta.change(time("D")) != 0
+isNewWeek = ta.change(time("W")) != 0
+isNewMonth = ta.change(time("M")) != 0
+
+frequencySignal = switch frequency
+    "每日" => isNewDay
+    "每周" => isNewWeek
+    => isNewMonth
+
+dcaSignal = inDateRange and frequencySignal and maFilterPass
+dcaQty = investmentAmount / close
+
+var float cumulativeInvested = 0.0
+var float activeInvested = 0.0
+var int investCount = 0
+
+if dcaSignal
+    strategy.entry("DCA " + str.tostring(investCount + 1), strategy.long, qty=dcaQty)
+    cumulativeInvested += investmentAmount
+    activeInvested += investmentAmount
+    investCount += 1
+
+avgCost = strategy.position_size > 0 ? strategy.position_avg_price : na
+positionValue = strategy.position_size * close
+unrealizedProfit = positionValue - activeInvested
+unrealizedProfitPercent = activeInvested > 0 ? unrealizedProfit / activeInvested * 100.0 : na
+
+finalSellSignal = sellOnLastBar and barstate.islast and strategy.position_size > 0
+if finalSellSignal
+    strategy.close_all(comment="Final sell")
+
+tradeTimeText = str.format_time(time, "yyyy-MM-dd", syminfo.timezone)
+if showTradeLabels and dcaSignal
+    label.new(bar_index, low, "定投\n金额: " + str.tostring(investmentAmount) + "\n" + tradeTimeText,
+         style=label.style_label_up,
+         textcolor=color.white,
+         color=color.new(color.blue, 0))
+
+if showTradeLabels and finalSellSignal
+    label.new(bar_index, high, "最后卖出\n收益率: " + str.tostring(unrealizedProfitPercent, "#.##") + "%\n" + tradeTimeText,
+         style=label.style_label_down,
+         textcolor=color.white,
+         color=color.new(color.green, 0))
+
+plot(useMaFilter ? ma : na, "过滤均线", color=color.new(color.orange, 0), linewidth=2)
+plot(avgCost, "持仓均价", color=color.new(color.purple, 0), linewidth=2)
+
+plotshape(dcaSignal, "定投买入", shape.triangleup, location.belowbar, color=color.new(color.blue, 0), size=size.tiny, text="DCA")
+plotshape(finalSellSignal, "最后卖出", shape.triangledown, location.abovebar, color=color.new(color.green, 0), size=size.tiny, text="SELL")
+
+var table statsTable = table.new(position.top_right, 2, 6, border_width=1)
+if showStatsTable and barstate.islast
+    table.cell(statsTable, 0, 0, "定投次数", text_color=color.white, bgcolor=color.new(color.gray, 20))
+    table.cell(statsTable, 1, 0, str.tostring(investCount), text_color=color.white)
+    table.cell(statsTable, 0, 1, "累计投入", text_color=color.white, bgcolor=color.new(color.gray, 20))
+    table.cell(statsTable, 1, 1, str.tostring(cumulativeInvested, format.mintick), text_color=color.white)
+    table.cell(statsTable, 0, 2, "当前投入", text_color=color.white, bgcolor=color.new(color.gray, 20))
+    table.cell(statsTable, 1, 2, str.tostring(activeInvested, format.mintick), text_color=color.white)
+    table.cell(statsTable, 0, 3, "持仓市值", text_color=color.white, bgcolor=color.new(color.gray, 20))
+    table.cell(statsTable, 1, 3, str.tostring(positionValue, format.mintick), text_color=color.white)
+    table.cell(statsTable, 0, 4, "浮动盈亏", text_color=color.white, bgcolor=color.new(color.gray, 20))
+    table.cell(statsTable, 1, 4, str.tostring(unrealizedProfit, format.mintick), text_color=unrealizedProfit >= 0 ? color.lime : color.red)
+    table.cell(statsTable, 0, 5, "浮动盈亏%", text_color=color.white, bgcolor=color.new(color.gray, 20))
+    table.cell(statsTable, 1, 5, str.tostring(unrealizedProfitPercent, "#.##") + "%", text_color=unrealizedProfitPercent >= 0 ? color.lime : color.red)
+
+alertcondition(dcaSignal, "DCA buy", "定投策略触发买入。")
+alertcondition(finalSellSignal, "DCA final sell", "回测最后一根K线卖出全部定投持仓。")
