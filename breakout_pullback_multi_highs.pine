@@ -1,37 +1,34 @@
 //@version=5
-strategy("MA3 Reversal Buy Strategy",
+strategy("MA3反弹买入策略",
      overlay=true,
      initial_capital=100000,
      default_qty_type=strategy.percent_of_equity,
-     default_qty_value=10,
+     default_qty_value=100,
      pyramiding=0,
      commission_type=strategy.commission.percent,
      commission_value=0.02)
 
-// This strategy buys the early rebound instead of chasing an ongoing breakout.
-// Entry happens only when MA3 turns upward after a recent pullback.
+// 策略目标：不追涨，等待 MA3 在回落后转为上涨时买入反弹。
 
-maLen = input.int(3, "Reversal MA length", minval=1, maxval=20)
-pullbackLookback = input.int(5, "Recent pullback bars", minval=1, maxval=30)
-maxEntryAboveMaPercent = input.float(2.0, "Max entry above MA %", minval=0.0, maxval=20.0, step=0.1)
+maLen = input.int(3, "反弹均线长度", minval=1, maxval=20)
+pullbackLookback = input.int(5, "最近回落K线数", minval=1, maxval=30)
+maxEntryAboveMaPercent = input.float(2.0, "买入价高于均线最多%", minval=0.0, maxval=20.0, step=0.1)
 
-stopLossPercent = input.float(5.0, "Stop loss %", minval=0.1, maxval=50.0, step=0.1)
-profitExitDropPercent = input.float(5.0, "Profit exit daily drop %", minval=0.1, maxval=50.0, step=0.1)
-gapDownExitPercent = input.float(5.0, "Gap-down exit %", minval=0.1, maxval=50.0, step=0.1)
-reversalGapExitPercent = input.float(0.0, "Reversal gap exit %", minval=0.0, maxval=50.0, step=0.1)
-showTradeLabels = input.bool(true, "Show trade time labels")
+stopLossPercent = input.float(5.0, "止损%", minval=0.1, maxval=50.0, step=0.1)
+profitExitDropPercent = input.float(5.0, "盈利后日跌止盈%", minval=0.1, maxval=50.0, step=0.1)
+gapDownExitPercent = input.float(5.0, "跳空低开止盈%", minval=0.1, maxval=50.0, step=0.1)
+showTradeLabels = input.bool(true, "显示交易时间标签")
 
 reversalMa = ta.sma(close, maLen)
 
 maSlope = reversalMa - reversalMa[1]
 maTurnPositive = maSlope > 0 and maSlope[1] <= 0
-maTurnNegative = maSlope < 0 and maSlope[1] >= 0
 recentPullback = ta.lowest(maSlope[1], pullbackLookback) < 0
 notChasing = close <= reversalMa * (1.0 + maxEntryAboveMaPercent / 100.0)
 reversalBuy = maTurnPositive and recentPullback and notChasing
 
 if reversalBuy and strategy.position_size == 0
-    strategy.entry("Long", strategy.long)
+    strategy.entry("做多", strategy.long)
 
 var bool hasBeenProfitable = false
 var int entryDayTime = na
@@ -56,38 +53,33 @@ isNewTradingDay = ta.change(time("D")) != 0
 afterEntryDay = strategy.position_size > 0 and not na(entryDayTime) and time("D") > entryDayTime
 dailyDropTakeProfit = hasBeenProfitable and afterEntryDay and close <= prevDailyClose * (1.0 - profitExitDropPercent / 100.0)
 gapDownTakeProfit = hasBeenProfitable and afterEntryDay and isNewTradingDay and open <= prevDailyLow * (1.0 - gapDownExitPercent / 100.0)
-reversalGapTakeProfit = hasBeenProfitable and afterEntryDay and isNewTradingDay and maTurnNegative and open < prevDailyClose * (1.0 - reversalGapExitPercent / 100.0)
 
 longStop = strategy.position_avg_price * (1.0 - stopLossPercent / 100.0)
 stopLossHit = strategy.position_size > 0 and low <= longStop
 if strategy.position_size > 0
-    strategy.exit("Long stop", "Long", stop=longStop)
+    strategy.exit("固定止损", "做多", stop=longStop)
 
-if dailyDropTakeProfit or gapDownTakeProfit or reversalGapTakeProfit
-    exitComment = reversalGapTakeProfit ? "Reversal gap take profit" : gapDownTakeProfit ? "Gap-down take profit" : "Daily drop take profit"
-    strategy.close("Long", comment=exitComment)
+if dailyDropTakeProfit or gapDownTakeProfit
+    exitComment = gapDownTakeProfit ? "跳空低开止盈" : "日跌止盈"
+    strategy.close("做多", comment=exitComment)
 
 tradeTimeText = str.format_time(time, "yyyy-MM-dd HH:mm", syminfo.timezone)
 if showTradeLabels and reversalBuy
-    label.new(bar_index, low, "BUY MA3 turn up\n" + tradeTimeText, style=label.style_label_up, textcolor=color.white, color=color.new(color.blue, 0))
+    label.new(bar_index, low, "买入：MA3转涨\n" + tradeTimeText, style=label.style_label_up, textcolor=color.white, color=color.new(color.blue, 0))
 if showTradeLabels and dailyDropTakeProfit
-    label.new(bar_index, high, "TP daily -5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.orange, 0))
+    label.new(bar_index, high, "止盈：日跌5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.orange, 0))
 if showTradeLabels and gapDownTakeProfit
-    label.new(bar_index, high, "TP gap < yday low -5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.purple, 0))
-if showTradeLabels and reversalGapTakeProfit
-    label.new(bar_index, high, "TP up-to-down gap\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.red, 0))
+    label.new(bar_index, high, "止盈：跳空低开\n低于昨日最低5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.purple, 0))
 if showTradeLabels and stopLossHit
-    label.new(bar_index, low, "STOP -5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.fuchsia, 0))
+    label.new(bar_index, low, "止损：亏损5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.fuchsia, 0))
 
-plot(reversalMa, "MA3 reversal line", color=color.new(color.red, 0), linewidth=2)
+plot(reversalMa, "MA3反弹线", color=color.new(color.red, 0), linewidth=2)
 
-plotshape(reversalBuy, "MA3 reversal buy", shape.triangleup, location.belowbar, color=color.new(color.blue, 0), size=size.tiny, text="MA3")
-plotshape(dailyDropTakeProfit, "Daily drop take profit", shape.triangledown, location.abovebar, color=color.new(color.orange, 0), size=size.tiny, text="TP")
-plotshape(gapDownTakeProfit, "Gap-down take profit", shape.triangledown, location.abovebar, color=color.new(color.purple, 0), size=size.tiny, text="GAP")
-plotshape(reversalGapTakeProfit, "Up-to-down gap take profit", shape.triangledown, location.abovebar, color=color.new(color.red, 0), size=size.tiny, text="REV GAP")
-plotshape(stopLossHit, "Stop loss hit", shape.xcross, location.belowbar, color=color.new(color.fuchsia, 0), size=size.tiny, text="STOP")
+plotshape(reversalBuy, "MA3转涨买入", shape.triangleup, location.belowbar, color=color.new(color.blue, 0), size=size.tiny, text="买")
+plotshape(dailyDropTakeProfit, "日跌止盈", shape.triangledown, location.abovebar, color=color.new(color.orange, 0), size=size.tiny, text="止盈")
+plotshape(gapDownTakeProfit, "跳空低开止盈", shape.triangledown, location.abovebar, color=color.new(color.purple, 0), size=size.tiny, text="跳空")
+plotshape(stopLossHit, "固定止损", shape.xcross, location.belowbar, color=color.new(color.fuchsia, 0), size=size.tiny, text="止损")
 
-alertcondition(reversalBuy, "MA3 reversal buy", "MA3 slope turned positive after a recent pullback.")
-alertcondition(dailyDropTakeProfit, "Daily drop take profit", "Position has been profitable, then price dropped more than the configured daily percent from previous daily close.")
-alertcondition(gapDownTakeProfit, "Gap-down take profit", "Position has been profitable, then today's open gapped below yesterday's low by more than the configured percent.")
-alertcondition(reversalGapTakeProfit, "Up-to-down gap take profit", "Position has been profitable, MA3 turned down, and today's open gapped below yesterday's close.")
+alertcondition(reversalBuy, "MA3转涨买入", "MA3在回落后转为上涨，触发买入。")
+alertcondition(dailyDropTakeProfit, "日跌止盈", "持仓曾经盈利，随后价格相对昨日收盘跌超设定比例，触发止盈。")
+alertcondition(gapDownTakeProfit, "跳空低开止盈", "持仓曾经盈利，今日开盘低于昨日最低价超过设定比例，触发止盈。")
