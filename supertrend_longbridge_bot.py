@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import urllib.request
 from dataclasses import asdict, dataclass
 from decimal import Decimal, ROUND_FLOOR
 from typing import Any, Iterable, Sequence
@@ -60,6 +61,31 @@ def load_env_file(path: str) -> None:
             if not key:
                 raise ValueError(f"{path}:{line_number} 环境变量名为空")
             os.environ.setdefault(key, value)
+
+
+def register_oauth_client(
+    client_name: str = "Supertrend Longbridge Bot",
+    redirect_uri: str = "http://localhost:60355/callback",
+) -> str:
+    payload = {
+        "redirect_uris": [redirect_uri],
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "client_name": client_name,
+    }
+    request = urllib.request.Request(
+        "https://openapi.longbridge.com/oauth2/register",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    client_id = data.get("client_id")
+    if not client_id:
+        raise RuntimeError("OAuth client 注册响应中没有 client_id")
+    return str(client_id)
 
 
 def true_ranges(candles: Sequence[Candle]) -> list[Decimal]:
@@ -212,16 +238,38 @@ def first_attr(obj: Any, names: Iterable[str], default: Any = None) -> Any:
     return default
 
 
+def create_longbridge_config(auth: str, oauth_client_id: str | None, oauth_callback_port: int | None) -> Any:
+    from longbridge.openapi import Config, OAuthBuilder
+
+    if auth == "auto":
+        auth = "oauth" if oauth_client_id or os.environ.get("LONGBRIDGE_CLIENT_ID") else "apikey"
+
+    if auth == "oauth":
+        client_id = oauth_client_id or os.environ.get("LONGBRIDGE_CLIENT_ID")
+        if not client_id:
+            raise SystemExit("OAuth 认证需要 --oauth-client-id 或 env 文件里的 LONGBRIDGE_CLIENT_ID")
+        builder = OAuthBuilder(client_id, oauth_callback_port) if oauth_callback_port else OAuthBuilder(client_id)
+        oauth = builder.build(lambda url: print(f"请在浏览器打开授权链接：{url}"))
+        return Config.from_oauth(oauth)
+
+    return Config.from_apikey_env()
+
+
 class LongbridgeBroker:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        auth: str = "auto",
+        oauth_client_id: str | None = None,
+        oauth_callback_port: int | None = None,
+    ) -> None:
         try:
-            from longbridge.openapi import Config, QuoteContext, TradeContext
+            from longbridge.openapi import QuoteContext, TradeContext
         except ImportError as exc:
             raise SystemExit(
                 "缺少 longbridge SDK，请先执行：python -m pip install -r requirements.txt"
             ) from exc
 
-        config = Config.from_apikey_env()
+        config = create_longbridge_config(auth, oauth_client_id, oauth_callback_port)
         self.quote_ctx = QuoteContext(config)
         self.trade_ctx = TradeContext(config)
 
@@ -325,6 +373,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Longbridge Supertrend full-position bot")
     parser.add_argument("--symbol", help="长桥证券代码，例如 AAPL.US 或 700.HK")
     parser.add_argument("--env-file", default=".env", help="读取长桥 API 环境变量的文件，默认 .env")
+    parser.add_argument("--auth", choices=["auto", "oauth", "apikey"], default="auto", help="认证方式，默认 auto")
+    parser.add_argument("--oauth-client-id", help="OAuth client_id；也可放在 env 文件的 LONGBRIDGE_CLIENT_ID")
+    parser.add_argument("--oauth-callback-port", type=int, help="OAuth 回调端口，默认使用 SDK 默认值")
+    parser.add_argument("--register-oauth-client", action="store_true", help="注册 OAuth client 并打印 client_id，不连接账户")
+    parser.add_argument("--oauth-client-name", default="Supertrend Longbridge Bot", help="注册 OAuth client 时使用的名称")
+    parser.add_argument("--oauth-redirect-uri", default="http://localhost:60355/callback", help="注册 OAuth client 时使用的回调地址")
     parser.add_argument("--check-account", action="store_true", help="只读取账户资产验证连接，不交易")
     parser.add_argument("--bars", type=int, default=200, help="拉取最近多少根日 K")
     parser.add_argument("--atr-period", type=int, default=10)
@@ -348,8 +402,14 @@ def main() -> int:
 
     broker: LongbridgeBroker | None = None
 
+    if args.register_oauth_client:
+        client_id = register_oauth_client(args.oauth_client_name, args.oauth_redirect_uri)
+        print("OAuth client 注册成功。把下面这一行写入 .env：")
+        print(f"LONGBRIDGE_CLIENT_ID={client_id}")
+        return 0
+
     if args.check_account:
-        broker = LongbridgeBroker()
+        broker = LongbridgeBroker(args.auth, args.oauth_client_id, args.oauth_callback_port)
         balances = broker.account_balance()
         print("连接成功，已读取账户资产。为避免泄露敏感信息，只显示账户条目数量。")
         print(json.dumps({"account_balance_items": len(balances)}, ensure_ascii=False, indent=2))
@@ -362,7 +422,7 @@ def main() -> int:
         candles = load_candles_from_json(args.candles_json)
         position_qty = args.position_qty or Decimal("0")
     else:
-        broker = LongbridgeBroker()
+        broker = LongbridgeBroker(args.auth, args.oauth_client_id, args.oauth_callback_port)
         candles = broker.fetch_daily_candles(args.symbol, args.bars)
         position_qty = broker.position_quantity(args.symbol)
 

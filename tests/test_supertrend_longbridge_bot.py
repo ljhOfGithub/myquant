@@ -1,7 +1,9 @@
 from decimal import Decimal
+import os
+import tempfile
 import unittest
 
-from supertrend_longbridge_bot import Candle, decide_trade, supertrend
+from supertrend_longbridge_bot import Candle, decide_trade, load_env_file, supertrend
 
 
 def candle(open_, high, low, close):
@@ -68,6 +70,24 @@ class SupertrendStrategyTest(unittest.TestCase):
         self.assertEqual(normal.action, "hold")
         self.assertEqual(forced.action, "sell")
         self.assertEqual(forced.reason, "最新一天清仓")
+
+
+class EnvFileTest(unittest.TestCase):
+    def test_load_env_file_supports_oauth_client_id(self):
+        old_value = os.environ.pop("LONGBRIDGE_CLIENT_ID", None)
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as file:
+                file.write("LONGBRIDGE_CLIENT_ID=test-client-id\n")
+                path = file.name
+            try:
+                load_env_file(path)
+                self.assertEqual(os.environ["LONGBRIDGE_CLIENT_ID"], "test-client-id")
+            finally:
+                os.remove(path)
+        finally:
+            os.environ.pop("LONGBRIDGE_CLIENT_ID", None)
+            if old_value is not None:
+                os.environ["LONGBRIDGE_CLIENT_ID"] = old_value
 
 
 if __name__ == "__main__":
