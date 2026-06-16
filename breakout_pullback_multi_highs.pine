@@ -1,0 +1,93 @@
+//@version=5
+strategy("MA3 Reversal Buy Strategy",
+     overlay=true,
+     initial_capital=100000,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=10,
+     pyramiding=0,
+     commission_type=strategy.commission.percent,
+     commission_value=0.02)
+
+// This strategy buys the early rebound instead of chasing an ongoing breakout.
+// Entry happens only when MA3 turns upward after a recent pullback.
+
+maLen = input.int(3, "Reversal MA length", minval=1, maxval=20)
+pullbackLookback = input.int(5, "Recent pullback bars", minval=1, maxval=30)
+maxEntryAboveMaPercent = input.float(2.0, "Max entry above MA %", minval=0.0, maxval=20.0, step=0.1)
+
+stopLossPercent = input.float(5.0, "Stop loss %", minval=0.1, maxval=50.0, step=0.1)
+profitExitDropPercent = input.float(5.0, "Profit exit daily drop %", minval=0.1, maxval=50.0, step=0.1)
+gapDownExitPercent = input.float(5.0, "Gap-down exit %", minval=0.1, maxval=50.0, step=0.1)
+reversalGapExitPercent = input.float(0.0, "Reversal gap exit %", minval=0.0, maxval=50.0, step=0.1)
+showTradeLabels = input.bool(true, "Show trade time labels")
+
+reversalMa = ta.sma(close, maLen)
+
+maSlope = reversalMa - reversalMa[1]
+maTurnPositive = maSlope > 0 and maSlope[1] <= 0
+maTurnNegative = maSlope < 0 and maSlope[1] >= 0
+recentPullback = ta.lowest(maSlope[1], pullbackLookback) < 0
+notChasing = close <= reversalMa * (1.0 + maxEntryAboveMaPercent / 100.0)
+reversalBuy = maTurnPositive and recentPullback and notChasing
+
+if reversalBuy and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+
+var bool hasBeenProfitable = false
+var int entryDayTime = na
+
+newLong = strategy.position_size > 0 and strategy.position_size[1] <= 0
+flatNow = strategy.position_size == 0
+
+if newLong
+    hasBeenProfitable := false
+    entryDayTime := time("D")
+
+if strategy.position_size > 0 and high > strategy.position_avg_price
+    hasBeenProfitable := true
+
+if flatNow
+    hasBeenProfitable := false
+    entryDayTime := na
+
+prevDailyClose = request.security(syminfo.tickerid, "D", close[1], barmerge.gaps_off, barmerge.lookahead_on)
+prevDailyLow = request.security(syminfo.tickerid, "D", low[1], barmerge.gaps_off, barmerge.lookahead_on)
+isNewTradingDay = ta.change(time("D")) != 0
+afterEntryDay = strategy.position_size > 0 and not na(entryDayTime) and time("D") > entryDayTime
+dailyDropTakeProfit = hasBeenProfitable and afterEntryDay and close <= prevDailyClose * (1.0 - profitExitDropPercent / 100.0)
+gapDownTakeProfit = hasBeenProfitable and afterEntryDay and isNewTradingDay and open <= prevDailyLow * (1.0 - gapDownExitPercent / 100.0)
+reversalGapTakeProfit = hasBeenProfitable and afterEntryDay and isNewTradingDay and maTurnNegative and open < prevDailyClose * (1.0 - reversalGapExitPercent / 100.0)
+
+longStop = strategy.position_avg_price * (1.0 - stopLossPercent / 100.0)
+stopLossHit = strategy.position_size > 0 and low <= longStop
+if strategy.position_size > 0
+    strategy.exit("Long stop", "Long", stop=longStop)
+
+if dailyDropTakeProfit or gapDownTakeProfit or reversalGapTakeProfit
+    exitComment = reversalGapTakeProfit ? "Reversal gap take profit" : gapDownTakeProfit ? "Gap-down take profit" : "Daily drop take profit"
+    strategy.close("Long", comment=exitComment)
+
+tradeTimeText = str.format_time(time, "yyyy-MM-dd HH:mm", syminfo.timezone)
+if showTradeLabels and reversalBuy
+    label.new(bar_index, low, "BUY MA3 turn up\n" + tradeTimeText, style=label.style_label_up, textcolor=color.white, color=color.new(color.blue, 0))
+if showTradeLabels and dailyDropTakeProfit
+    label.new(bar_index, high, "TP daily -5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.orange, 0))
+if showTradeLabels and gapDownTakeProfit
+    label.new(bar_index, high, "TP gap < yday low -5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.purple, 0))
+if showTradeLabels and reversalGapTakeProfit
+    label.new(bar_index, high, "TP up-to-down gap\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.red, 0))
+if showTradeLabels and stopLossHit
+    label.new(bar_index, low, "STOP -5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.fuchsia, 0))
+
+plot(reversalMa, "MA3 reversal line", color=color.new(color.red, 0), linewidth=2)
+
+plotshape(reversalBuy, "MA3 reversal buy", shape.triangleup, location.belowbar, color=color.new(color.blue, 0), size=size.tiny, text="MA3")
+plotshape(dailyDropTakeProfit, "Daily drop take profit", shape.triangledown, location.abovebar, color=color.new(color.orange, 0), size=size.tiny, text="TP")
+plotshape(gapDownTakeProfit, "Gap-down take profit", shape.triangledown, location.abovebar, color=color.new(color.purple, 0), size=size.tiny, text="GAP")
+plotshape(reversalGapTakeProfit, "Up-to-down gap take profit", shape.triangledown, location.abovebar, color=color.new(color.red, 0), size=size.tiny, text="REV GAP")
+plotshape(stopLossHit, "Stop loss hit", shape.xcross, location.belowbar, color=color.new(color.fuchsia, 0), size=size.tiny, text="STOP")
+
+alertcondition(reversalBuy, "MA3 reversal buy", "MA3 slope turned positive after a recent pullback.")
+alertcondition(dailyDropTakeProfit, "Daily drop take profit", "Position has been profitable, then price dropped more than the configured daily percent from previous daily close.")
+alertcondition(gapDownTakeProfit, "Gap-down take profit", "Position has been profitable, then today's open gapped below yesterday's low by more than the configured percent.")
+alertcondition(reversalGapTakeProfit, "Up-to-down gap take profit", "Position has been profitable, MA3 turned down, and today's open gapped below yesterday's close.")

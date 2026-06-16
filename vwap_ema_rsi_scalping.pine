@@ -1,0 +1,75 @@
+//@version=5
+strategy("VWAP EMA RSI Short-Term Strategy",
+     overlay=true,
+     initial_capital=100000,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=10,
+     pyramiding=0,
+     commission_type=strategy.commission.percent,
+     commission_value=0.02)
+
+// A common TradingView-community style intraday setup:
+// VWAP defines session bias, EMA pair confirms short-term trend,
+// and RSI filters weak or overheated entries.
+
+fastEmaLen = input.int(9, "Fast EMA", minval=1, maxval=100)
+slowEmaLen = input.int(21, "Slow EMA", minval=1, maxval=200)
+rsiLen = input.int(14, "RSI length", minval=1, maxval=100)
+rsiMin = input.float(45.0, "RSI minimum", minval=0.0, maxval=100.0, step=0.5)
+rsiMax = input.float(68.0, "RSI maximum", minval=0.0, maxval=100.0, step=0.5)
+
+usePullbackEntry = input.bool(true, "Require pullback then recovery")
+pullbackBars = input.int(5, "Pullback lookback bars", minval=1, maxval=50)
+
+stopLossPercent = input.float(2.0, "Stop loss %", minval=0.1, maxval=20.0, step=0.1)
+takeProfitPercent = input.float(4.0, "Take profit %", minval=0.1, maxval=50.0, step=0.1)
+exitOnVwapLoss = input.bool(true, "Exit when close loses VWAP")
+exitOnEmaCrossDown = input.bool(true, "Exit when fast EMA crosses below slow EMA")
+showTradeLabels = input.bool(true, "Show trade time labels")
+
+fastEma = ta.ema(close, fastEmaLen)
+slowEma = ta.ema(close, slowEmaLen)
+sessionVwap = ta.vwap(hlc3)
+rsi = ta.rsi(close, rsiLen)
+
+biasLong = close > sessionVwap
+trendLong = fastEma > slowEma
+rsiHealthy = rsi >= rsiMin and rsi <= rsiMax
+
+hadPullback = ta.lowest(close[1], pullbackBars) < fastEma[1] or ta.lowest(close[1], pullbackBars) < sessionVwap[1]
+recovered = close > fastEma and close > open
+entrySetup = biasLong and trendLong and rsiHealthy
+longSignal = entrySetup and (not usePullbackEntry or (hadPullback and recovered))
+
+if longSignal and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+
+longStop = strategy.position_avg_price * (1.0 - stopLossPercent / 100.0)
+longTarget = strategy.position_avg_price * (1.0 + takeProfitPercent / 100.0)
+if strategy.position_size > 0
+    strategy.exit("Long SL/TP", "Long", stop=longStop, limit=longTarget)
+
+vwapLossExit = strategy.position_size > 0 and exitOnVwapLoss and close < sessionVwap
+emaCrossExit = strategy.position_size > 0 and exitOnEmaCrossDown and ta.crossunder(fastEma, slowEma)
+if vwapLossExit or emaCrossExit
+    strategy.close("Long", comment=vwapLossExit ? "VWAP loss exit" : "EMA cross exit")
+
+tradeTimeText = str.format_time(time, "yyyy-MM-dd HH:mm", syminfo.timezone)
+if showTradeLabels and longSignal and strategy.position_size == 0
+    label.new(bar_index, low, "BUY VWAP EMA RSI\n" + tradeTimeText, style=label.style_label_up, textcolor=color.white, color=color.new(color.blue, 0))
+if showTradeLabels and vwapLossExit
+    label.new(bar_index, high, "EXIT VWAP loss\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.orange, 0))
+if showTradeLabels and emaCrossExit
+    label.new(bar_index, high, "EXIT EMA cross\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.red, 0))
+
+plot(sessionVwap, "VWAP", color=color.new(color.purple, 0), linewidth=2)
+plot(fastEma, "Fast EMA", color=color.new(color.teal, 0), linewidth=2)
+plot(slowEma, "Slow EMA", color=color.new(color.red, 0), linewidth=2)
+
+plotshape(longSignal and strategy.position_size == 0, "Long signal", shape.triangleup, location.belowbar, color=color.new(color.blue, 0), size=size.tiny, text="BUY")
+plotshape(vwapLossExit, "VWAP loss exit", shape.triangledown, location.abovebar, color=color.new(color.orange, 0), size=size.tiny, text="VWAP")
+plotshape(emaCrossExit, "EMA cross exit", shape.triangledown, location.abovebar, color=color.new(color.red, 0), size=size.tiny, text="EMA")
+
+alertcondition(longSignal, "VWAP EMA RSI long", "VWAP bias, EMA trend, and RSI filter confirm a long setup.")
+alertcondition(vwapLossExit, "VWAP loss exit", "Close lost VWAP while in a long position.")
+alertcondition(emaCrossExit, "EMA cross exit", "Fast EMA crossed below slow EMA while in a long position.")
