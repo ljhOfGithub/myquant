@@ -11,21 +11,24 @@ strategy("MA3反弹买入策略",
 // 策略目标：不追涨，等待 MA3 在回落后转为上涨时买入反弹。
 
 maLen = input.int(3, "反弹均线长度", minval=1, maxval=20)
-pullbackLookback = input.int(5, "最近回落K线数", minval=1, maxval=30)
+requiredDownBars = input.int(2, "买入前连续下跌K线数", minval=1, maxval=10)
 maxEntryAboveMaPercent = input.float(2.0, "买入价高于均线最多%", minval=0.0, maxval=20.0, step=0.1)
 
 stopLossPercent = input.float(5.0, "止损%", minval=0.1, maxval=50.0, step=0.1)
 profitExitDropPercent = input.float(5.0, "盈利后日跌止盈%", minval=0.1, maxval=50.0, step=0.1)
 gapDownExitPercent = input.float(5.0, "跳空低开止盈%", minval=0.1, maxval=50.0, step=0.1)
+closeOnLastBar = input.bool(true, "回测最后一根K线卖出")
 showTradeLabels = input.bool(true, "显示交易时间标签")
 
 reversalMa = ta.sma(close, maLen)
 
 maSlope = reversalMa - reversalMa[1]
-maTurnPositive = maSlope > 0 and maSlope[1] <= 0
-recentPullback = ta.lowest(maSlope[1], pullbackLookback) < 0
+maTurnPositive = maSlope > 0
+consecutiveDownBeforeTurn = true
+for i = 1 to requiredDownBars
+    consecutiveDownBeforeTurn := consecutiveDownBeforeTurn and maSlope[i] < 0
 notChasing = close <= reversalMa * (1.0 + maxEntryAboveMaPercent / 100.0)
-reversalBuy = maTurnPositive and recentPullback and notChasing
+reversalBuy = maTurnPositive and consecutiveDownBeforeTurn and notChasing
 
 if reversalBuy and strategy.position_size == 0
     strategy.entry("做多", strategy.long)
@@ -53,14 +56,15 @@ isNewTradingDay = ta.change(time("D")) != 0
 afterEntryDay = strategy.position_size > 0 and not na(entryDayTime) and time("D") > entryDayTime
 dailyDropTakeProfit = hasBeenProfitable and afterEntryDay and close <= prevDailyClose * (1.0 - profitExitDropPercent / 100.0)
 gapDownTakeProfit = hasBeenProfitable and afterEntryDay and isNewTradingDay and open <= prevDailyLow * (1.0 - gapDownExitPercent / 100.0)
+lastBarTakeProfit = closeOnLastBar and barstate.islast and strategy.position_size > 0
 
 longStop = strategy.position_avg_price * (1.0 - stopLossPercent / 100.0)
 stopLossHit = strategy.position_size > 0 and low <= longStop
 if strategy.position_size > 0
     strategy.exit("固定止损", "做多", stop=longStop)
 
-if dailyDropTakeProfit or gapDownTakeProfit
-    exitComment = gapDownTakeProfit ? "跳空低开止盈" : "日跌止盈"
+if dailyDropTakeProfit or gapDownTakeProfit or lastBarTakeProfit
+    exitComment = lastBarTakeProfit ? "回测最后一天卖出" : gapDownTakeProfit ? "跳空低开止盈" : "日跌止盈"
     strategy.close("做多", comment=exitComment)
 
 tradeTimeText = str.format_time(time, "yyyy-MM-dd HH:mm", syminfo.timezone)
@@ -70,6 +74,8 @@ if showTradeLabels and dailyDropTakeProfit
     label.new(bar_index, high, "止盈：日跌5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.orange, 0))
 if showTradeLabels and gapDownTakeProfit
     label.new(bar_index, high, "止盈：跳空低开\n低于昨日最低5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.purple, 0))
+if showTradeLabels and lastBarTakeProfit
+    label.new(bar_index, high, "卖出：回测最后一天\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.gray, 0))
 if showTradeLabels and stopLossHit
     label.new(bar_index, low, "止损：亏损5%\n" + tradeTimeText, style=label.style_label_down, textcolor=color.white, color=color.new(color.fuchsia, 0))
 
@@ -78,8 +84,10 @@ plot(reversalMa, "MA3反弹线", color=color.new(color.red, 0), linewidth=2)
 plotshape(reversalBuy, "MA3转涨买入", shape.triangleup, location.belowbar, color=color.new(color.blue, 0), size=size.tiny, text="买")
 plotshape(dailyDropTakeProfit, "日跌止盈", shape.triangledown, location.abovebar, color=color.new(color.orange, 0), size=size.tiny, text="止盈")
 plotshape(gapDownTakeProfit, "跳空低开止盈", shape.triangledown, location.abovebar, color=color.new(color.purple, 0), size=size.tiny, text="跳空")
+plotshape(lastBarTakeProfit, "回测最后一天卖出", shape.triangledown, location.abovebar, color=color.new(color.gray, 0), size=size.tiny, text="尾卖")
 plotshape(stopLossHit, "固定止损", shape.xcross, location.belowbar, color=color.new(color.fuchsia, 0), size=size.tiny, text="止损")
 
 alertcondition(reversalBuy, "MA3转涨买入", "MA3在回落后转为上涨，触发买入。")
 alertcondition(dailyDropTakeProfit, "日跌止盈", "持仓曾经盈利，随后价格相对昨日收盘跌超设定比例，触发止盈。")
 alertcondition(gapDownTakeProfit, "跳空低开止盈", "持仓曾经盈利，今日开盘低于昨日最低价超过设定比例，触发止盈。")
+alertcondition(lastBarTakeProfit, "回测最后一天卖出", "回测最后一根K线仍有持仓，强制卖出。")
